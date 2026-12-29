@@ -28,7 +28,7 @@
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Kufi Arabic","Noto Naskh Arabic",Cairo,Tahoma,Roboto,Arial,sans-serif;
     color:var(--ink);
     -webkit-user-select:none;user-select:none;
-    touch-action:none;
+    touch-action:manipulation;
     overscroll-behavior:none;
   }
   #app{position:fixed;inset:0;display:flex;flex-direction:column;height:100dvh;}
@@ -40,13 +40,13 @@
     background-image:repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 25%);
     touch-action:none;
   }
+  #layer, .row, .tile{touch-action:none;}
   #layer{position:absolute;inset:0;will-change:transform;}
   .row{position:absolute;left:0;width:100%;}
   .tile{
     position:absolute;top:1px;border-radius:5px;
     background:var(--ink);
     transition:background-color .18s linear;
-    will-change:background-color;
   }
   .row.hit .tile{animation:tileHit .3s ease-out forwards;}
   @keyframes tileHit{
@@ -201,7 +201,7 @@
   var countdownText = document.getElementById('countdownText');
 
   var W = 0, H = 0, S = 0;
-  var ac = null;
+  var ac = null, bus = null;
 
   var g = {
     mode: 'idle',          // idle | playing | paused | over
@@ -305,9 +305,16 @@
     scoreEl.textContent = g.score;
     bestEl.textContent = g.best;
     if (pop) {
-      scoreEl.classList.remove('pop');
-      void scoreEl.offsetWidth;
-      scoreEl.classList.add('pop');
+      if (scoreEl.animate) {
+        scoreEl.animate(
+          [{ transform: 'scale(1)' }, { transform: 'scale(1.22)', offset: 0.45 }, { transform: 'scale(1)' }],
+          { duration: 180, easing: 'ease-out' }
+        );
+      } else {
+        scoreEl.classList.remove('pop');
+        void scoreEl.offsetWidth;
+        scoreEl.classList.add('pop');
+      }
     }
   }
 
@@ -318,7 +325,10 @@
       if (!ac) {
         var AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
-        ac = new AC();
+        ac = new AC({ latencyHint: 'interactive' });
+        bus = ac.createGain();
+        bus.gain.value = 1;
+        bus.connect(ac.destination);
       }
       if (ac.state === 'suspended') ac.resume();
     } catch (e) { ac = null; }
@@ -342,7 +352,7 @@
     lp.type = 'lowpass';
     lp.frequency.value = o.cutoff || 3200;
     master.connect(lp);
-    lp.connect(ac.destination);
+    lp.connect(bus);
 
     var o1 = ac.createOscillator();
     o1.type = o.type || 'sine';
@@ -357,6 +367,9 @@
     o2.connect(hg);
     hg.connect(master);
 
+    o1.onended = function () {
+      try { master.disconnect(); lp.disconnect(); hg.disconnect(); } catch (err) {}
+    };
     o1.start(t); o2.start(t);
     o1.stop(t + dur + 0.05); o2.stop(t + dur + 0.05);
   }
@@ -499,6 +512,10 @@
 
   function pointFromEvent(e) {
     var r = board.getBoundingClientRect();
+    // Android Chrome resizes the viewport when the URL bar collapses; if the
+    // board changed size, re-place the rows before mapping the tap, otherwise
+    // the tap lands on the row the tile used to be on.
+    if (Math.abs(r.width - W) > 0.5 || Math.abs(r.height - H) > 0.5) relayout();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
@@ -506,6 +523,7 @@
     if (g.mode !== 'playing') return;
     if (e.target && e.target.closest && e.target.closest('.screen')) return;
     e.preventDefault();
+    if (ac && ac.state === 'suspended') ac.resume();
     var p = pointFromEvent(e);
     if (p.x < 0 || p.y < 0 || p.x > W || p.y > H) return;
     var col = Math.floor(p.x / S);
